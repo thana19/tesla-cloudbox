@@ -1,0 +1,19 @@
+node_modules/
+data/
+.env
+.DS_Store
+
+# Your own first buttons
+server/links.local.json
+
+# Local notes, history and tools tied to my machines: never published
+.remember/
+.claude/
+handoff.md
+plan.md
+TESTING.md
+fix.md
+CONTEXT.md
+docs/prd/
+html-plan/
+tools/

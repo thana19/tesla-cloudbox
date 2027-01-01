@@ -1,0 +1,30 @@
+# Only loopback of the host is published; the internet reaches it through a tunnel started separately.
+name: tesla-cloudbox
+services:
+  net:            # owns the network namespace and its firewall, so the browser never runs without it
+    image: tesla-cloudbox:dev
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    user: root
+    entrypoint: ["/app/deploy/netguard.sh"]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:18480:8080"]
+    networks: [cloudbox]
+    healthcheck: { test: ["CMD-SHELL", "iptables -S OUTPUT | grep -q 'dports 80,443'"], interval: 3s, retries: 10 }
+    mem_limit: 64m
+    init: true
+  box:
+    image: tesla-cloudbox:dev
+    network_mode: "service:net"
+    depends_on: { net: { condition: service_healthy } }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp:seccomp.json"]  # Docker's default + what Chromium's own sandbox needs
+    volumes: ["data:/data"]
+    cpus: 6
+    mem_limit: ${BOX_MEM:-4g}   # per machine, in deploy/.env (see .env.example)
+    pids_limit: 1500
+networks:
+  cloudbox: {}
+volumes:
+  data: {}

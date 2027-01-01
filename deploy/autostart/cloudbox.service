@@ -1,0 +1,11 @@
+# Starts whatever of the Cloudbox is not running. Through compose, not a Docker restart policy: only compose keeps the order
+# (firewall ready first, then the browser). Never builds or replaces a container, so an update still happens only by hand.
+[Unit]
+Description=Tesla Cloudbox: start what is not running
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/tesla-cloudbox
+ExecStart=/usr/bin/docker compose --progress quiet -f deploy/compose.yml -f deploy/funnel.yml up -d --no-build --no-recreate
+TimeoutStartSec=120

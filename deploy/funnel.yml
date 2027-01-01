@@ -1,0 +1,19 @@
+# Opens the box to the internet through Tailscale Funnel, together with compose.yml.
+# First login: docker exec tesla-cloudbox-tunnel-1 tailscale up --hostname=cloudbox --accept-dns=false
+# Then once: docker exec tesla-cloudbox-tunnel-1 tailscale funnel --bg http://net:8080  (kept in the volume)
+#   docker compose -f deploy/compose.yml -f deploy/funnel.yml up -d        (close: same command with "down")
+services:
+  tunnel:
+    image: tailscale/tailscale:latest
+    hostname: ${CLOUDBOX_NAME:-cloudbox}   # per machine, in deploy/.env (see .env.example)
+    depends_on: { net: { condition: service_healthy } }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # tailscaled itself, not the image's containerboot: that one gives up when the login takes more than 60 s.
+    entrypoint: ["tailscaled", "--tun=userspace-networking", "--statedir=/var/lib/tailscale"]
+    volumes: ["tailscale:/var/lib/tailscale"]
+    networks: [cloudbox]
+    mem_limit: 256m
+    pids_limit: 200
+volumes:
+  tailscale: {}

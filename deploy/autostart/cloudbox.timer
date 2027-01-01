@@ -1,0 +1,11 @@
+# At boot (the user needs lingering) and every minute: also after a crash or a Docker update.
+[Unit]
+Description=Tesla Cloudbox: keep it running
+
+[Timer]
+OnStartupSec=10s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

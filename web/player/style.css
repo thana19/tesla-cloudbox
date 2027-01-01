@@ -1,0 +1,78 @@
+body { margin: 0; padding: 16px; background: #101418; color: #e8eaed; font-family: sans-serif; font-size: 16px; }
+h1 { font-size: 22px; margin: 0 0 12px 0; }
+a { color: #7fb8ff; }
+p { line-height: 1.4; }
+table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+th, td { border: 1px solid #3a4048; padding: 6px 8px; text-align: left; vertical-align: top; font-size: 14px; word-break: break-all; }
+th { background: #1c2128; width: 38%; }
+.ok { color: #6fdc8c; }
+.bad { color: #ff8a80; }
+#status { margin: 8px 0; padding: 8px; background: #1c2128; }
+canvas#speed { width: 160px; height: 90px; border: 1px solid #3a4048; }
+
+/* ---- player (index.html) ---- */
+body.player { padding: 0; overflow: hidden; background: #000; position: fixed; left: 0; top: 0; right: 0; bottom: 0; -webkit-user-select: none; user-select: none; }
+.player canvas { position: absolute; left: 0; top: 0; background: #000; }
+#message { position: absolute; left: 0; right: 0; top: 40%; text-align: center; font-size: 22px; color: #9aa0a6; pointer-events: none; }
+#overlay { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 16px; background: rgba(16, 20, 24, 0.92); font-size: 18px; }
+#overlay[hidden], #hint[hidden], #message[hidden], #notice[hidden] { display: none; }
+#notice { position: absolute; left: 0; right: 0; top: 0; padding: 10px 16px; background: rgba(16, 20, 24, 0.85); color: #fff; font-size: 20px; text-align: center; pointer-events: none; }
+#overlay .row { display: flex; align-items: center; margin: 8px 0; }
+#overlay .row > * { margin-right: 12px; }
+#overlay button { min-width: 56px; min-height: 56px; font-size: 22px; color: #e8eaed; background: #2b333c; border: 1px solid #4a525c; border-radius: 8px; }
+#overlay #close { margin-left: auto; margin-right: 0; }
+#overlay #fullscreen { font-size: 18px; padding: 0 16px; }
+#status { font-weight: bold; }
+#stats { white-space: pre; color: #bdc1c6; font-size: 15px; font-family: monospace; }
+#delay { flex: 1; min-height: 40px; }
+#delayValue { min-width: 80px; text-align: right; }
+#hint { color: #bdc1c6; font-size: 15px; }
+
+/* ---- remote control bar: always in the black area, never over the picture (player.js computeLayout) ---- */
+#bar { position: absolute; box-sizing: border-box; background: #17191c; display: flex; align-items: center; z-index: 1; overflow: hidden; }
+#bar[hidden], #ctlNote[hidden], #fingers[hidden] { display: none; }
+#bar.bar-v { flex-direction: column; justify-content: center; gap: 8px; }
+#bar.bar-h { flex-direction: row; justify-content: space-around; padding: 0 20px; }
+/* Control, Keyboard, Rotate and Fingers stay in the code, hidden. */
+#ctlToggle, #kbdBtn, #rotBtn, #fingers { display: none !important; }
+/* Icon on top, word below, no frame. Sized for a finger in a car: CTL_W x at least CTL_ROW_H (player.js). */
+#soundBtn, #navRow button, #menuBtn { box-sizing: border-box; flex: none; width: 132px; height: 74px; max-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; margin: 0; padding: 0; font-size: 16px; font-weight: 600; line-height: 1.3; color: #aab0b7; background: none; border: 0; border-radius: 16px; white-space: nowrap; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+#soundBtn svg, #navRow button svg, #menuBtn svg { width: 32px; height: 32px; flex: none; }
+#soundBtn[hidden] { display: none; }
+/* Home, Back and Search take part in the bar's spacing like the other buttons. */
+#navRow { display: contents; }
+#navRow[hidden] { display: none; }
+#bar.bar-v #soundBtn, #bar.bar-v #navRow button, #bar.bar-v #menuBtn { flex: 0 1 74px; min-height: 60px; max-height: none; }
+/* The invisible field that makes the car browser open its own keyboard (player.js, Tesla keyboard). 16 px so the page never zooms. */
+#kbdField { position: fixed; left: 0; bottom: 0; width: 8px; height: 8px; margin: 0; padding: 0; border: 0; outline: none; resize: none; overflow: hidden; opacity: 0; font-size: 16px; color: transparent; background: transparent; caret-color: transparent; pointer-events: none; z-index: 0; -webkit-user-select: text; user-select: text; }
+#soundBtn.off { background: #262b31; color: #fff; }
+#soundBtn.on { color: #fff; }
+#soundBtn.on span::after { content: ''; display: block; height: 3px; border-radius: 2px; background: #fff; margin: -1px 8px -2px; }
+#soundBtn.muted { color: #7d848d; }
+#soundBtn.off .i-on, #soundBtn.off .i-muted, #soundBtn.on .i-off, #soundBtn.on .i-muted, #soundBtn.muted .i-off, #soundBtn.muted .i-on { display: none; }
+#soundBtn:active, #navRow button:active, #menuBtn:active { background: #33383f; color: #fff; }
+#soundBtn:disabled, #navRow button:disabled, #menuBtn:disabled { background: none; color: #4c525a; cursor: default; }
+#soundBtn:focus-visible, #navRow button:focus-visible, #menuBtn:focus-visible { outline: 3px solid #6cb6ff; outline-offset: -3px; }
+#ctlNote { flex: none; font-size: 13px; line-height: 1.3; color: #ffb74d; text-align: center; max-width: 132px; word-wrap: break-word; }
+#bar.bar-h #ctlNote { max-width: 220px; }
+/* A narrow bottom bar (a phone): the buttons share the width, smaller icons and words. */
+@media (max-width: 720px) {
+  #bar.bar-h { padding: 0 4px; }
+  #bar.bar-h #soundBtn, #bar.bar-h #navRow button, #bar.bar-h #menuBtn { flex: 1 1 0; min-width: 0; font-size: 12px; line-height: 1.2; gap: 2px; white-space: normal; text-align: center; border-radius: 12px; }
+  #bar.bar-h svg { width: 24px; height: 24px; }
+  #bar.bar-h #ctlNote { display: none; }
+}
+/* A short window: closer together; the right bar's buttons shrink only when even CTL_ROW_H no longer fits. */
+@media (max-height: 400px) {
+  #bar.bar-v { gap: 4px; }
+  #bar.bar-v #soundBtn, #bar.bar-v #navRow button, #bar.bar-v #menuBtn { flex-basis: 60px; min-height: 44px; gap: 2px; }
+  #bar.bar-v svg { width: 28px; height: 28px; }
+}
+.player canvas.controlling { touch-action: none; -ms-touch-action: none; }
+/* ---- the menu (diagnostics), in the same style as the bar ---- */
+#overlay { z-index: 2; background: #17191c; border-radius: 20px 20px 0 0; }
+#overlay #status { background: none; }
+#overlay button { min-width: 60px; min-height: 60px; background: #262b31; border: 0; border-radius: 16px; color: #fff; font-family: inherit; cursor: pointer; }
+#overlay button:active { background: #33383f; }
+#overlay button:focus-visible { outline: 3px solid #6cb6ff; outline-offset: -3px; }
+#delay { accent-color: #eef1f4; }

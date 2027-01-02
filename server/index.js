@@ -87,7 +87,7 @@ for (const s of ['SIGTERM', 'SIGINT']) process.on(s, stop);
 
 keep('capture', 'python3', [join(root, 'media/capture.py')], (c) => {
   capture = c;
-  box.gop = [];
+  box.newRun();
   const reader = new PacketReader((p) => box.onPacket(p));
   c.stdout.on('data', (d) => reader.push(d));
   command(`bitrate ${rate.value}`);

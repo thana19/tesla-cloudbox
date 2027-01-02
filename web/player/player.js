@@ -7,19 +7,20 @@
   // ---- constants ----
   const DEFAULT_BUFFER_MS = 20;    // network jitter buffer (plan 2.4); the phone's hello.cfg.jitterBufferMs overrides it
   const BASE_WINDOW_MS = 2000;     // clock mapping = minimum over the last 2 s (re-adapts when the network speeds up)
-  const MAX_QUEUE = 200;           // hard cap of waiting packets
+  const MAX_QUEUE = 400;           // hard cap of waiting packets
   const DEFAULT_LATE_SKIP = 2;     // a frame later than this many frame intervals is skipped (hello.cfg.skipLateFrames; 0 = never)
   const VIEW_DEBOUNCE_MS = 300;    // window resizes are reported to the phone after this quiet time
   const SKIP_HOLDOFF_MS = 1000;    // after a skip, do not skip again for this long (no skip spiral)
   const KF_MIN_INTERVAL_MS = 500;  // at most one keyframe request per this time
-  const DEAD_MS = 3000;            // nothing received (not even the server ping) for this long = dead link
+  const DEAD_MS = 2500;            // nothing received (not even the server ping) for this long = dead link
   const WATCHDOG_MS = 500;
   const STATS_INTERVAL_MS = 2000;  // also the keep-alive (server drops viewers silent for 10 s)
   const RECONNECT_MS = 1000;
+  const RECONNECT_FIRST_MS = 50;   // the first try after a working connection: what is buffered plays on meanwhile
   const MAX_PUMP_MS = 50;          // longest wait between two pump runs
   const PAUSED_TEXT = 'ภาพหยุดชั่วคราว กำลังรอ…';
   const OPENING_TEXT = 'กำลังเปิด…';
-  const CONNECT_TIMEOUT_MS = 5000;
+  const CONNECT_TIMEOUT_MS = 4000;
   const DELAY_KEY = 'webmirror.delayMs';
   const HEADER = 12;
   const TYPE_H264 = 1;
@@ -30,7 +31,7 @@
   const MUTED_KEY = 'webmirror.soundMuted';     // '1' = muted
   const TRIM_KEY = 'webmirror.audioTrimMs';     // fine trim of the picture against the sound (browser audio), -300..300
   const TRIM_MAX = 300;
-  const MAX_AUDIO_DECODE = 200;    // packets of 20 ms: after a stall seconds of sound arrive at once, and all of it is needed
+  const MAX_AUDIO_DECODE = 700;    // packets of 20 ms: after a stall seconds of sound arrive at once, and all of it is needed
   const AUDIO_STALE_MS = 600;      // no audio packet for this long and none left to play: the picture stops following the sound
   // Representative codec strings for the capability check (hello.codecs), checked at 1280x720.
   const PROBE_CODECS = {
@@ -101,6 +102,8 @@
   let codecSupport = null;        // { h264: {sw, hw}, hevc: ..., vp9: ..., av1: ... } from the capability check
   let codecCheck = null;          // promise of that check, run once
   let paused = false;             // latest hello said mode "paused"
+  // The server keeps the last seconds of the stream: after a lost connection the page asks for what it has not got (run = which stream).
+  const got = { run: '', v: -1, a: -1, lost: false };
   let lastRxAt = 0;               // when anything was last received on the socket
   let lastKfAt = -100000;         // when a keyframe was last requested
   let skipHoldoffUntil = 0;
@@ -405,7 +408,12 @@
   // After a touch the picture runs ahead of the sound for a moment (touchStep), so the answer shows without waiting for the sound.
   function dueTime(p) {
     const plain = p.pts + baseMs + bufferMs + offsetMs;
-    if (!audioMaster()) { touch.lead = 0; return plain; }
+    if (!audioMaster()) {
+      // Coming from home the picture is there before the sound: it goes on from where it is and slows down to lip sync, it does not stop.
+      touch.at = performance.now();
+      touch.lead = touch.at - openedAt < OPENING_MS ? 1 : 0;
+      return plain;
+    }
     const d = audioVideoDue(snd.clock, p.pts, snd.trimMs, audioClk(), plain);
     const early = d - (plain + TOUCH_SLACK_MS);
     if (early <= 0) return d;
@@ -422,7 +430,7 @@
   const TOUCH_SLACK_MS = 60;       // room for network jitter while the picture runs ahead of the sound
   const TOUCH_KEEP_MS = 1500;      // stay ahead this long after the last touch message
   const TOUCH_CATCH_UP = 6;        // going ahead: the picture plays at 1 + 6 times its speed (no jump, no skipped frames)
-  const TOUCH_FALL_BACK = 0.15;    // going back to lip sync: the picture plays 15 % slower (no freeze)
+  const TOUCH_FALL_BACK = 0.25;    // going back to lip sync: the picture plays 25 % slower (no freeze)
 
   // Moves lead (0 = lip sync, 1 = earliest picture) to the time `now`; earlyMs = what a full lead saves.
   function touchStep(st, now, earlyMs) {
@@ -434,6 +442,8 @@
   }
   // TOUCH-MATH-END
   const touch = { lead: 0, at: 0, last: -1e9, count: 0 };
+  const OPENING_MS = 10000;
+  let openedAt = -1e9;             // when the page last went from home to the picture
 
   function flushQueue() {
     dropHeld();
@@ -451,23 +461,29 @@
   // AudioProfile.kt on the phone (the phone has the frame sizes and bit rates).
   const AUDIO_PROFILES = {
     fast:    { start: 0.04, min: 0.03, max: 0.15, grow: 0.01, shrink: 0.01, quietS: 15, drift: 0.05 },
-    quality: { start: 0.50, min: 0.40, max: 1.50, grow: 0.03, shrink: 0.02, quietS: 60, drift: 0.08, resume: [0.04, 0.20, 0.50], easeS: 60 }
+    quality: { start: 2.00, goal: 5.00, min: 5.00, max: 6.00, grow: 0.03, shrink: 0.02, quietS: 60, drift: 0.08, resume: [0.04, 0.20, 0.50], easeS: 60 }
   };
-  // Cloudbox: 'quality' is larger than in A10 (0.10-0.40): on the road the car path stalls for 0.3-1.6 s. resume = after an underrun the
+  // Cloudbox: 'quality' is larger than in A10 (0.10-0.40): on the road the car path stalls for up to about 5 s. It starts with `start` and
+  // grows to `goal` while it plays: 1.5 % slower (not audible), 25 % slower in silence. resume = after an underrun the
   // sound goes on this soon instead of a whole target later; the packets that were stuck behind it usually arrive at once and fill the
   // buffer. When it runs dry again within AUDIO_AGAIN_S it waits longer each time: one longer pause instead of a stutter.
-  // easeS = after this long without an underrun, what the buffer grew beyond `start` is played off about 1 % faster (1 s in 95 s, not
+  // easeS = after this long without an underrun, what the buffer grew beyond `goal` is played off about 1 % faster (1 s in 95 s, not
   // audible, no jump). `shrink` alone needed almost an hour for that, and the picture stays as late as the sound.
   const AUDIO_EASE = 0.0105;
+  const AUDIO_FILL = 0.015;
+  const AUDIO_FILL_QUIET = 0.25;   // the picture slows down with it, and after a touch by TOUCH_FALL_BACK as well: together it must keep moving
   const AUDIO_EASE_WAIT_MAX_S = 960; // the wait doubles up to this each time the sound is cut again after coming down (a road with many stalls)
   const AUDIO_AGAIN_S = 3;
+  const AUDIO_CUT_MIN_S = 1.2;     // audioCut: a smaller buffer is left alone
+  const AUDIO_CUT_KEEP_S = 0.8;
   // After a stall the sound never goes on later than the best recent network path + `max`: what is older is left out. Before, each late
   // packet moved the clock to itself, the whole stall (5 s) was then played out late, and the picture froze waiting for it.
   const AUDIO_PATH_WINDOW_S = 10;  // how long the best path is remembered (up to twice this)
+  const AUDIO_GAP_S = 0.5;         // nothing at all for this long is a stall, not a slower connection
   const AUDIO_SLOWER_S = 2;        // everything too old for this long: the connection itself became slower, accept it
   const AUDIO_LEAD_WINDOW_S = 2;   // the buffer counts as too large only when even its smallest value of this long was
   const AUDIO_DRIFT_S = 0.1;       // default: scheduled time further ahead of currentTime than target + this (profile `drift`): re-anchor
-  const AUDIO_MAX_VIDEO_AHEAD_MS = 3500; // a picture due later than this from audio timing is not trusted (normal timing is used)
+  const AUDIO_MAX_VIDEO_AHEAD_MS = 8000; // a picture due later than this from audio timing is not trusted (normal timing is used)
 
   function audioProfileParams(name) {
     return AUDIO_PROFILES[name] || AUDIO_PROFILES.quality;
@@ -477,7 +493,7 @@
     const p = audioProfileParams(profileName);
     return { profile: AUDIO_PROFILES[profileName] ? profileName : 'quality', p: p, target: p.start, base: null, lastEnd: 0,
              quietSince: 0, cutAt: 0, easeWait: p.easeS || 0, eased: false, underruns: 0, reanchors: 0, again: 0, leadMin: Infinity, leadSince: 0, silentS: 0,
-             path: Infinity, pathOld: Infinity, pathSince: 0, oldSince: -1 };
+             path: Infinity, pathOld: Infinity, pathSince: 0, oldSince: -1, seenAt: 0 };
   }
 
   // Forget the pts -> context time mapping (new stream, reconnect, tab shown again); the adapted target stays.
@@ -518,8 +534,11 @@
   // Returns { when, offset, skip, event, rate }: start the source at `when` (context seconds) at `offset` seconds into the chunk, played at
   // `rate` (slightly above 1 while a grown buffer is played off); skip = do not
   // play it (already covered). event = '' | 'anchor' | 'underrun' | 'drift' | 'shrink'.
-  function audioSchedule(st, ctxNow, ptsSec, durSec) {
+  // quiet = this chunk is silence: the buffer may fill up in it unheard.
+  function audioSchedule(st, ctxNow, ptsSec, durSec, quiet) {
     let event = '';
+    if (st.oldSince >= 0 && ctxNow - st.seenAt > AUDIO_GAP_S) st.oldSince = ctxNow;
+    st.seenAt = ctxNow;
     const late = ctxNow - ptsSec;
     if (ctxNow - st.pathSince > AUDIO_PATH_WINDOW_S) { st.pathOld = st.path; st.path = Infinity; st.pathSince = ctxNow; }
     st.path = Math.min(st.path, late);
@@ -594,12 +613,21 @@
     const skip = offset >= durSec - 0.0005;
     let rate = 1;
     if (!skip) {
-      if (st.p.easeS && offset === 0 && st.target > st.p.start && ctxNow - st.cutAt >= st.easeWait) {
+      const goal = st.p.goal || st.p.start;
+      if (st.p.goal && offset === 0 && st.target < goal) {
+        const frames = Math.round(durSec * 48000);
+        const more = Math.round(frames * (quiet ? AUDIO_FILL_QUIET : AUDIO_FILL));
+        const add = more / 48000;
+        st.target = Math.min(goal, st.target + add);
+        rate = frames / (frames + more);
+        st.base += add;
+        st.leadMin += add;
+      } else if (st.p.easeS && offset === 0 && st.target > goal && ctxNow - st.cutAt >= st.easeWait) {
         // A whole number of samples less, so that the next chunk still starts exactly where this one ends.
         const frames = Math.round(durSec * 48000);
         const less = Math.round(frames * AUDIO_EASE);
         const cut = less / 48000;
-        st.target = Math.max(st.p.start, st.target - cut);
+        st.target = Math.max(goal, st.target - cut);
         st.eased = true;
         if (less > 0 && st.leadMin > st.target) {   // only what is really there: with late packets the target comes down first
           rate = frames / (frames - less);
@@ -613,7 +641,19 @@
     return { when: when, offset: offset, skip: skip, event: event, rate: rate };
   }
 
-  // The same sound in fewer samples, for rate > 1. Not done with playbackRate: Chrome then leaves a click where two chunks meet.
+  // The video was paused or changed by a touch: what is still buffered is not wanted any more. The next chunk plays almost at once.
+  function audioCut(st, ctxNow) {
+    const lead = st.lastEnd - ctxNow;
+    if (st.base === null || lead < AUDIO_CUT_MIN_S) return false;
+    st.base -= lead - AUDIO_CUT_KEEP_S;
+    st.target = AUDIO_CUT_KEEP_S;
+    st.lastEnd = ctxNow;
+    st.leadMin = Infinity;
+    st.leadSince = ctxNow;
+    return true;
+  }
+
+  // The same sound in fewer samples, for rate > 1 (more for rate < 1). Not done with playbackRate: Chrome then leaves a click where two chunks meet.
   function audioSqueeze(samples, rate) {
     if (rate === 1) return samples;
     const out = new Float32Array(Math.round(samples.length / rate));
@@ -825,10 +865,22 @@
     if (d) { try { d.close(); } catch (e) { /* already closed */ } }
   }
 
+  // A paused video sends digital silence. Soon after a touch that means the user stopped it, and the buffered seconds must not play on.
+  const QUIET_LEVEL = 0.0005;
+  const QUIET_CUT_S = 0.3;
+  const QUIET_TOUCH_MS = 4000;
+  function isSilent(samples) {
+    for (let i = 0; i < samples.length; i++) if (samples[i] > QUIET_LEVEL || samples[i] < -QUIET_LEVEL) return false;
+    return true;
+  }
+
   function scheduleAudio(ptsSec, left, right, frames) {
     const c = snd.ctx;
     if (!c || !snd.clock) return;
-    const r = audioSchedule(snd.clock, c.currentTime, ptsSec, frames / 48000);
+    const quiet = isSilent(left) && (right === left || isSilent(right));
+    snd.quietS = quiet ? (snd.quietS || 0) + frames / 48000 : 0;
+    if (snd.quietS >= QUIET_CUT_S && performance.now() - touch.last < QUIET_TOUCH_MS && audioCut(snd.clock, c.currentTime)) stopScheduledAudio();
+    const r = audioSchedule(snd.clock, c.currentTime, ptsSec, frames / 48000, quiet);
     snd.lastPktAt = performance.now();
     if (r.event) schedulePump(0);       // the mapping changed: due times of waiting pictures changed
     if (r.skip) return;
@@ -1224,7 +1276,7 @@
 
   // FPS-MATH-BEGIN (pure, tested by app/src/test/js/fps.test.js)
   const MAX_DECODE_QUEUE = 3;      // VideoDecoder backlog that counts as overload at up to 30 fps (more at higher rates: see decodeQueueLimit)
-  const CATCH_UP_MS = 2500;        // H.264 up to this late is played fast until it has caught up; skipping would cost all waiting pictures and a wait for a keyframe
+  const CATCH_UP_MS = 6000;        // H.264 up to this late is played fast until it has caught up; skipping would cost all waiting pictures and a wait for a keyframe
   const CATCH_UP_QUEUE = 2;        // pictures inside the decoder at a time while catching up
   const LATE_SKIP_MIN_MS = 60;     // the late-skip limit (skipLateFrames intervals) is never shorter than this, so 60 fps does not skip on 33 ms of jitter
 
@@ -1343,10 +1395,11 @@
     const type = view.getUint8(0);
     const hi = view.getUint32(4, false);
     const lo = view.getUint32(8, false);
-    if (type === TYPE_AUDIO) { onAudioPacket(buf, view.getUint8(1), hi * 4294967296 + lo); return; }
+    if (type === TYPE_AUDIO) { got.a = hi * 4294967296 + lo; onAudioPacket(buf, view.getUint8(1), hi * 4294967296 + lo); return; }
     if (type !== TYPE_JPEG && type !== TYPE_H264) return; // 0 = probe dummy
     if (!hello || !home.watching()) return;                // wait for the stream description
     const ptsMs = (hi * 4294967296 + lo) / 1000;
+    got.v = hi * 4294967296 + lo;
     noteArrival(ptsMs);
     if (baseMs !== null) {
       // Only the intended wait (jitter buffer, Bluetooth delay, following the sound), not lateness or backlog.
@@ -1500,6 +1553,9 @@
         return;
       }
       if (pairing) hidePair();
+      if (got.lost && m.resumed !== true) dropStream();
+      got.lost = false;
+      got.run = m.run || '';
       hello = m;
       applyCfg(m.cfg);
       applyControlHello(m.control);
@@ -1550,11 +1606,13 @@
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     awaitPicture = true;
     still.at = 0;
+    got.lost = false;
+    got.v = got.a = -1;
     showMessage('');
   }
 
   function enterWatch() {
-    if (awaitPicture) showMessage(OPENING_TEXT);
+    if (awaitPicture) { showMessage(OPENING_TEXT); openedAt = performance.now(); }
     layout();
   }
 
@@ -1630,6 +1688,7 @@
           // h264 / hevc booleans: kept for older phone apps (h264 = decodable at all, hevc = in hardware).
           const hi = { t: 'hello', v: 1, h264: c.h264.sw || c.h264.hw, hevc: c.hevc.hw, codecs: c, pin: '' };
           if (res[1]) hi.audio = res[1];   // only pages that can play audio at all
+          if (got.lost) hi.resume = { run: got.run, v: got.v, a: got.a };
           if (home.watching()) hi.watching = true; // go on with the picture instead of the home screen
           const tok = loadToken();
           if (tok) { hi.token = tok; socket.wmTokenSent = true; }
@@ -1664,22 +1723,32 @@
       layout();
     }
     snd.sentOn = false;   // the next hello of the phone re-sends the sound state
-    if (snd.clock) audioClockRestart(snd.clock);
-    flushAudioDecoder();
     phoneOffsetMs = null; // the next connection measures its own offset
+    const going = got.lost || (home.watching() && got.run !== '' && got.v >= 0 && !paused);
     paused = false;
-    flushQueue();
-    if (decoder) decoder.reset();
+    if (going) got.lost = true; // what is buffered plays on; the next hello says whether the rest follows
+    else dropStream();
     home.onState('closed');
     setStatus('Reconnecting…');
-    showMessage('กำลังต่อใหม่…');
-    scheduleReconnect();
+    if (!going || queue.length === 0) showMessage(RECONNECT_TEXT);
+    scheduleReconnect(socket.wmOpened ? RECONNECT_FIRST_MS : RECONNECT_MS);
+  }
+
+  const RECONNECT_TEXT = 'กำลังต่อใหม่…';
+  function dropStream() {
+    if (snd.clock) audioClockRestart(snd.clock);
+    flushAudioDecoder();
+    stopScheduledAudio();
+    flushQueue();
+    if (decoder) decoder.reset();
+    got.v = got.a = -1;
   }
 
   // Dead-connection watchdog: the server pings every second, so 3 s of silence means the link is gone
   // (e.g. the car dropped Wi-Fi). The old socket may never report it, so it is abandoned right here.
   function watchdog() {
     if (pairing) return; // the phone sends nothing to an unpaired page
+    if (got.lost && queue.length === 0 && !otherScreen && home.watching()) showMessage(RECONNECT_TEXT);
     if (ws && ws.readyState === 1 && performance.now() - lastRxAt > DEAD_MS) {
       const dead = ws;
       try { dead.close(); } catch (e) { /* ignore */ }
@@ -1690,9 +1759,9 @@
   let otherScreen = false;
   const REPLACED_TEXT = 'กำลังดูอยู่ที่อีกจอ แตะเพื่อกลับมาดูที่จอนี้';
 
-  function scheduleReconnect() {
+  function scheduleReconnect(ms) {
     if (otherScreen) { showMessage(REPLACED_TEXT); return; }
-    if (reconnectTimer === null) reconnectTimer = setTimeout(connect, RECONNECT_MS);
+    if (reconnectTimer === null) reconnectTimer = setTimeout(connect, ms || RECONNECT_MS);
   }
 
   // ---- stats ----

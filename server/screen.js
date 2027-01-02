@@ -1,4 +1,5 @@
 // What the one viewer sees: the home screen (no media) or the browser's picture, and what its buttons do.
+import { randomUUID } from 'node:crypto';
 import { codecFromKeyframe, FLAG_KEYFRAME, TYPE_AUDIO, TYPE_VIDEO } from './packet.js';
 import { resumeFrom, resumeUrl, videoId } from './resume.js';
 import { nowMs } from './viewer.js';
@@ -6,6 +7,8 @@ import { nowMs } from './viewer.js';
 const YOUTUBE = 'https://www.youtube.com/';
 const STILL_EVERY_MS = 60_000;
 const AWAY_MS = 30_000; // nobody watching for this long: the video waits
+const KEEP_MS = 12_000; // of the stream, for a page whose connection was lost
+const RESUME_HOLD_MS = 6000;
 const MAX_QUERY = 200;
 const MAX_TEXT = 500;
 
@@ -16,6 +19,8 @@ export class Box {
     this.screen = 'home';
     this.codec = null;
     this.gop = [];
+    this.recent = []; // { p, at }: the last KEEP_MS, sound and pictures, while watching
+    this.run = '';    // the capture process the times belong to
     this.lastKeyframe = -Infinity;
     this.lastStill = -Infinity;
     this.leftAt = -Infinity;
@@ -35,10 +40,17 @@ export class Box {
     this.command('keyframe');
   }
 
-  hello() {
+  /** A new capture process: its times start again. */
+  newRun() {
+    this.gop = [];
+    this.recent = [];
+    this.run = randomUUID();
+  }
+
+  hello(resumed = false) {
     const { cfg, codec } = this;
     return {
-      t: 'hello', v: 1, mode: codec ? 'h264' : 'paused', codec: codec ?? '', why: 'cloudbox', encoder: 'x264 (sw)', page: this.page,
+      t: 'hello', v: 1, mode: codec ? 'h264' : 'paused', codec: codec ?? '', why: 'cloudbox', encoder: 'x264 (sw)', page: this.page, run: this.run, ...(resumed && { resumed }),
       width: cfg.width, height: cfg.height, fps: cfg.fps,
       audio: { mode: 'browser', codec: 'opus', sampleRate: 48000, channels: 2, frameMs: 20, profile: 'quality' },
       cfg: { id: 'cloudbox', summary: `x264 inflight${cfg.maxInFlight} drop${cfg.dropAfterMs}ms`, jitterBufferMs: 20, skipLateFrames: 2, pacing: 'immediate' },
@@ -61,8 +73,26 @@ export class Box {
     const { waiting } = this;
     this.waiting = false;
     if (hello?.watching !== true || this.screen !== 'watch') return this.goHome(v);
+    if (!waiting && this.#resume(v, hello.resume)) return;
     this.#showPicture(v);
     if (waiting) this.#run(() => this.browser.playMain());
+  }
+
+  /** Sends only what the page missed while it had no connection; it plays its buffer meanwhile. False = start again at a keyframe. */
+  #resume(v, r) {
+    if (!r || r.run !== this.run || !this.codec || !Number.isFinite(r.v) || !Number.isFinite(r.a)) return false;
+    const at = this.recent.findIndex(({ p }) => p.type === TYPE_VIDEO && p.ptsUs === r.v);
+    if (at < 0) return false;
+    v.text({ t: 'cloudbox', screen: 'watch' });
+    this.lastField = '';
+    v.outbox.resume(RESUME_HOLD_MS);
+    v.text(this.hello(true));
+    if (r.a >= 0) v.wantsAudio = true;
+    for (const { p } of this.recent) {
+      if (p.type === TYPE_AUDIO) { if (p.ptsUs > r.a) v.audio(p); } else if (p.ptsUs > r.v) v.video(p);
+    }
+    this.log('viewer resumed', { id: v.id });
+    return true;
   }
 
   greet(v) {
@@ -87,6 +117,7 @@ export class Box {
   goHome(v) {
     if (this.screen !== 'home') this.log('screen home');
     this.screen = 'home';
+    this.recent = [];
     v.outbox.reset();
     v.audioQ = [];
     v.text(this.hello()); // the page reloads itself first if it is out of date
@@ -237,6 +268,11 @@ export class Box {
 
   onPacket(p) {
     const watching = this.screen === 'watch';
+    if (watching && (p.type === TYPE_AUDIO || p.type === TYPE_VIDEO)) {
+      const now = nowMs();
+      this.recent.push({ p, at: now });
+      while (now - this.recent[0].at > KEEP_MS) this.recent.shift();
+    }
     if (p.type === TYPE_AUDIO) { if (watching) this.viewer?.audio(p); return; }
     if (p.type !== TYPE_VIDEO) return;
     p.key = (p.flags & FLAG_KEYFRAME) !== 0;
@@ -244,6 +280,7 @@ export class Box {
       const codec = codecFromKeyframe(p.payload);
       if (codec && codec !== this.codec) {
         this.codec = codec;
+        this.recent = [];
         this.log('codec', codec);
         if (this.viewer) { this.viewer.outbox.reset(); this.viewer.text(this.hello()); }
       }

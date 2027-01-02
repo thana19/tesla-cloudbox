@@ -77,7 +77,7 @@ test('outbox: lost acks do not stop the stream; the window follows the hold', ()
   assert.equal(o.checkStall(3000), false);
   assert.equal(o.checkStall(3001), true);
   assert.equal(windowFor(24, 30, 600), 42);
-  assert.equal(windowFor(24, 30, 99999), 120);
+  assert.equal(windowFor(24, 30, 99999), 264);
 });
 
 test('outbox: a stall of two seconds makes no hole in the pictures while the page is behind the sound', () => {

@@ -6,8 +6,8 @@ import { encodePacket } from './packet.js';
 export const nowUs = () => Number(process.hrtime.bigint() / 1000n);
 export const nowMs = () => performance.now();
 const MAX_SOCKET_BYTES = 96 * 1024; // like the 64 KB socket buffer of A10: what waits here can no longer be dropped
-const MAX_AUDIO = 100;              // packets of 20 ms: a stall of up to 2 s loses no sound (25 KB)
-const START_HOLD_MS = 1500;         // until the page reports: after a reconnect it still holds its pictures this long for the sound
+const MAX_AUDIO = 600;              // packets of 20 ms: a stall of up to 12 s loses no sound (150 KB)
+const START_HOLD_MS = 2500;         // until the page reports: after a reconnect it still holds its pictures this long for the sound
 let nextId = 0;
 
 export class Viewer {

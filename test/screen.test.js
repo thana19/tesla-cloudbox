@@ -334,3 +334,26 @@ test('page helpers: the kind of the focused field, live streams, the still', () 
   assert.equal(stillIn(page, { readyState: 1, videoWidth: 0 }), null);
   assert.equal(stillIn(page, null), null);
 });
+
+test('screen: after a lost connection the page gets exactly what it missed, no keyframe and no second start', () => {
+  const { box, connect } = setup();
+  box.newRun();
+  const put = (from, to) => { for (let i = from; i < to; i++) { box.onPacket({ ...video(i === 0), ptsUs: 100 + i * 10 }); box.onPacket({ ...audio, ptsUs: 101 + i * 10 }); } };
+  const a = connect();
+  a.say({ t: 'start' });
+  a.say({ t: 'audio', on: true });
+  put(0, 5);
+  box.left(a, 1006);
+  put(5, 9);
+  const b = connect({ watching: true, resume: { run: box.run, v: 130, a: 121 } });
+  const hello = b.ws.sent.findLast((m) => m.t === 'hello');
+  assert.equal(hello.resumed, true);
+  assert.equal(b.ws.media.filter((t) => t === TYPE_VIDEO).length, 5);
+  assert.equal(b.ws.media.filter((t) => t === TYPE_AUDIO).length, 6);
+  box.left(b, 1006);
+  for (const resume of [{ run: 'other', v: 130, a: 121 }, { run: box.run, v: 131, a: 121 }, { run: box.run, v: 'x' }, 5]) {
+    const c = connect({ watching: true, resume });
+    assert.equal(c.ws.sent.findLast((m) => m.t === 'hello').resumed, undefined);
+    box.left(c, 1006);
+  }
+});
